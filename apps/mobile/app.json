@@ -1,0 +1,31 @@
+{
+  "expo": {
+    "name": "Pocket Ledger",
+    "slug": "pocket-ledger",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "pocketledger",
+    "platforms": ["android"],
+    "userInterfaceStyle": "light",
+    "icon": "./art/icon.png",
+    "android": {
+      "package": "com.pocketledger.app",
+      "allowBackup": false,
+      "adaptiveIcon": { "foregroundImage": "./art/adaptive.png", "monochromeImage": "./art/adaptive.png", "backgroundColor": "#0E5A45" }
+    },
+    "plugins": [
+      "expo-router",
+      "expo-web-browser",
+      "expo-image",
+      "expo-font",
+      "expo-status-bar",
+      "@react-native-community/datetimepicker",
+      ["expo-splash-screen", { "backgroundColor": "#0E5A45", "image": "./art/splash.png", "imageWidth": 120 }],
+      ["expo-sqlite", { "useSQLCipher": true }],
+      ["expo-secure-store", { "configureAndroidBackup": false, "faceIDPermission": false }],
+      ["expo-local-authentication", { "faceIDPermission": false }],
+      ["expo-image-picker", { "cameraPermission": "Slip ki photo lene ke liye camera chahiye.", "photosPermission": false, "microphonePermission": false }]
+    ],
+    "experiments": { "typedRoutes": true }
+  }
+}

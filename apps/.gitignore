@@ -1,0 +1,12 @@
+node_modules/
+.next/
+out/
+.expo/
+dist/
+*.tsbuildinfo
+next-env.d.ts
+*.log
+.env*
+!.env.example
+/mobile/android/
+/mobile/ios/

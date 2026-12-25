@@ -1,0 +1,14 @@
+{
+  "name": "pocket-ledger",
+  "private": true,
+  "workspaces": ["packages/*", "apps/*"],
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "test": "npm test -w @pocket-ledger/core",
+    "test:db": "supabase/tests/run.sh",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "web": "npm run dev -w @pocket-ledger/web",
+    "build:web": "npm run build -w @pocket-ledger/web",
+    "android": "npm run android -w @pocket-ledger/mobile"
+  }
+}
