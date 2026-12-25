@@ -3,7 +3,7 @@ import { balanceCaption, formatDay, formatPaisa, HINTS } from '@pocket-ledger/co
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import { useMe } from '@/components/AuthGuard';
-import { Money, PageTitle, Ready, SummaryBoxes, Table } from '@/components/ui';
+import { Money, Name, PageTitle, Ready, SummaryBoxes, Table } from '@/components/ui';
 import { addAccount, balances } from '@/lib/data';
 import { useLoad } from '@/lib/useLoad';
 
@@ -43,7 +43,7 @@ export default function Accounts() {
             ]} />
             <Table rows={rows} rowKey={(r) => r.counterparty_id} empty="No accounts yet. Pehla account upar banayein."
               columns={[
-                { head: 'Account', cell: (r) => <Link className="font-medium text-brand underline-offset-2 hover:underline" href={`/account/?id=${r.counterparty_id}`}>{r.name}</Link> },
+                { head: 'Account', cell: (r) => <Link className="font-medium text-brand underline-offset-2 hover:underline" href={`/account/?id=${r.counterparty_id}`}><Name>{r.name}</Name></Link> },
                 { head: 'Status', cell: (r) => balanceCaption(r.name, r.balance_paisa) },
                 { head: 'Last entry', cell: (r) => (r.last_entry_on ? formatDay(r.last_entry_on) : '–') },
                 { head: 'Balance', number: true, cell: (r) => <Money paisa={r.balance_paisa} strong /> },

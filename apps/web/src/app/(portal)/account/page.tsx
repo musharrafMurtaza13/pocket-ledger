@@ -42,7 +42,7 @@ function Account() {
                 <label className="text-sm">Balance up to <input type="date" className="field ml-2 w-44" value={upTo} onChange={(e) => e.target.value && setUpTo(e.target.value)} /></label>
               }>{account.name}</PageTitle>
               <SummaryBoxes items={[
-                { label: balanceCaption(account.name, balance), value: formatPaisa(Math.abs(balance)), tone: balance > 0 ? 'in' : balance < 0 ? 'out' : undefined },
+                { label: balanceCaption(account.name, balance), value: formatPaisa(Math.abs(balance)), lead: true },
                 { label: 'Sent', value: formatPaisa(total('sent')) },
                 { label: 'Returned', value: formatPaisa(total('returned')) },
                 { label: 'Borrowed, less repaid', value: formatPaisa(total('borrowed') - total('repaid')) },

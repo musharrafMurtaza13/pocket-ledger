@@ -1,27 +1,92 @@
 @import "tailwindcss";
 
-@theme {
+/* Every colour lives here once per theme. Components only use the names. */
+:root {
+  color-scheme: light;
+  --page: #f1f5f3;
+  --paper: #ffffff;
+  --ink: #111815;
+  --soft: #55615b;
+  --rule: #dbe3df;
+  --field: #ffffff;
+  --brand: #0b6349;
+  --on-brand: #ffffff;
+  --brand-tint: #dcefe6;
+  --in: #0a6b49;
+  --in-tint: #ddf2e8;
+  --out: #ab3a1c;
+  --out-tint: #fbe6de;
+  --side: #0a3d2e;
+  --side-ink: #ffffff;
+  --side-soft: #b4d0c5;
+  --side-active: #17594a;
+  --lead-from: #0b6349;
+  --lead-to: #0a3d2e;
+  --lift: 0 1px 2px rgb(10 40 30 / 0.06), 0 6px 18px rgb(10 40 30 / 0.05);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0a0b0b;
+  --paper: #151717;
+  --ink: #f2f5f3;
+  --soft: #a5afaa;
+  --rule: #2b302e;
+  --field: #0e1010;
+  --brand: #3ecf9a;
+  --on-brand: #04130d;
+  --brand-tint: #14322a;
+  --in: #52d9a5;
+  --in-tint: #12302a;
+  --out: #ff9474;
+  --out-tint: #3a1d14;
+  --side: #0b3428;
+  --side-ink: #ffffff;
+  --side-soft: #a9cdbf;
+  --side-active: #17614c;
+  --lead-from: #0f5a44;
+  --lead-to: #0b2f25;
+  --lift: none;
+}
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
   --font-sans: var(--font-public-sans), system-ui, sans-serif;
-  --color-page: #f3f6f4;
-  --color-paper: #ffffff;
-  --color-ink: #17211d;
-  --color-soft: #56635d;
-  --color-rule: #cfd8d3;
-  --color-brand: #0e5a45;
-  --color-brand-tint: #e3efe9;
-  --color-out: #a13a1f;
-  --color-in: #0e6b4a;
+  --color-page: var(--page);
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-rule: var(--rule);
+  --color-field: var(--field);
+  --color-brand: var(--brand);
+  --color-on-brand: var(--on-brand);
+  --color-brand-tint: var(--brand-tint);
+  --color-in: var(--in);
+  --color-in-tint: var(--in-tint);
+  --color-out: var(--out);
+  --color-out-tint: var(--out-tint);
+  --color-side: var(--side);
+  --color-side-ink: var(--side-ink);
+  --color-side-soft: var(--side-soft);
+  --color-side-active: var(--side-active);
+  --color-lead-from: var(--lead-from);
+  --color-lead-to: var(--lead-to);
+  --shadow-lift: var(--lift);
 }
 
 @layer base {
   body { @apply bg-page text-ink; }
+  h1 { @apply text-3xl font-extrabold tracking-tight; }
+  h2 { @apply text-base font-bold; }
   :focus-visible { @apply outline-2 outline-offset-2 outline-brand; }
+  input[type="checkbox"] { @apply size-4 accent-brand; }
 }
 
 @layer components {
-  .btn { @apply inline-flex min-h-10 cursor-pointer items-center justify-center rounded-md bg-brand px-4 text-sm font-semibold text-white hover:bg-brand/90 disabled:cursor-default disabled:opacity-50; }
-  .btn-quiet { @apply inline-flex min-h-10 cursor-pointer items-center justify-center rounded-md border border-rule bg-paper px-4 text-sm font-semibold hover:bg-page disabled:cursor-default disabled:opacity-50; }
-  .btn-text { @apply cursor-pointer rounded px-1.5 py-1 text-sm text-brand underline-offset-2 hover:underline; }
-  .field { @apply min-h-10 w-full rounded-md border border-rule bg-paper px-3 text-sm; }
-  .panel { @apply rounded-md border border-rule bg-paper; }
+  .btn { @apply inline-flex min-h-10 cursor-pointer items-center justify-center rounded-lg bg-brand px-4 text-sm font-semibold text-on-brand hover:bg-brand/90 disabled:cursor-default disabled:opacity-50; }
+  .btn-quiet { @apply inline-flex min-h-10 cursor-pointer items-center justify-center rounded-lg border border-rule bg-paper px-4 text-sm font-semibold hover:bg-page disabled:cursor-default disabled:opacity-50; }
+  .btn-text { @apply cursor-pointer rounded-md px-1.5 py-1 text-sm font-medium text-brand hover:bg-brand-tint disabled:cursor-default disabled:opacity-50; }
+  .btn-danger { @apply text-out hover:bg-out-tint; }
+  .field { @apply min-h-10 w-full rounded-lg border border-rule bg-field px-3 text-sm placeholder:text-soft/70; }
+  .panel { @apply rounded-xl border border-rule bg-paper shadow-lift; }
 }

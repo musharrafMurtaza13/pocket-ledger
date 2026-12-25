@@ -57,9 +57,9 @@ export function EntryActions({ entry, onChanged }: { entry: EntryRow; onChanged:
         ? <button className="btn-text" onClick={() => open('edit')} disabled={locked}>Edit</button>
         : <button className="btn-text" onClick={() => open('memo')} disabled={locked}>Memo</button>}
       {entry.state !== 'void_entry' && <button className="btn-text" onClick={() => open('slip')}>Slip{entry.receipt_count ? ` (${entry.receipt_count})` : ''}</button>}
-      {entry.state === 'posted' && <button className="btn-text text-out" onClick={() => open('void')} disabled={locked}>Void</button>}
+      {entry.state === 'posted' && <button className="btn-text btn-danger" onClick={() => open('void')} disabled={locked}>Void</button>}
 
-      <dialog ref={dialog} aria-label={title} className="m-auto w-[min(28rem,92vw)] rounded-md border border-rule bg-paper p-5 text-left whitespace-normal text-ink backdrop:bg-ink/40">
+      <dialog ref={dialog} aria-label={title} className="m-auto w-[min(28rem,92vw)] rounded-xl border border-rule bg-paper p-5 text-left whitespace-normal text-ink backdrop:bg-black/50">
         <h2 className="mb-1 font-semibold">{title}</h2>
         {mode === 'edit' ? (
           <EntryEdit key={round} entry={entry} onClose={() => dialog.current?.close()} onSaved={() => { dialog.current?.close(); onChanged(); }} />
@@ -95,4 +95,18 @@ export function EntryActions({ entry, onChanged }: { entry: EntryRow; onChanged:
 
 export const voidClass = (e: { state: string }) =>
   e.state === 'voided' ? 'text-soft [&_td]:line-through [&_td:has(button)]:no-underline' : e.state === 'void_entry' ? 'text-soft' : '';
-export const typeLabel = (e: EntryRow) => ENTRY_LABELS[e.entry_type].label + (e.state === 'void_entry' ? ' (void)' : '');
+
+const MONEY_IN = ['cash_in', 'returned', 'borrowed'];
+/** Green with a down arrow when money came to you, orange with an up arrow when it left. */
+export function typeLabel(e: EntryRow) {
+  const live = e.state === 'posted';
+  const came = MONEY_IN.includes(e.entry_type);
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full py-0.5 pr-2.5 pl-1.5 text-xs font-semibold whitespace-nowrap ${!live ? 'bg-page text-soft' : came ? 'bg-in-tint text-in' : 'bg-out-tint text-out'}`}>
+      <svg viewBox="0 0 12 12" className="size-3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d={came ? 'M6 2v8M2.5 6.5 6 10l3.5-3.5' : 'M6 10V2M2.5 5.5 6 2l3.5 3.5'} />
+      </svg>
+      {ENTRY_LABELS[e.entry_type].label}{e.state === 'void_entry' && ' (void)'}
+    </span>
+  );
+}

@@ -17,7 +17,7 @@ export default function Summary() {
       <Ready load={load}>
         {([accounts, expenses]) => (
           <div className="grid gap-8">
-            <section>
+            <section className="min-w-0">
               <h2 className="mb-2 font-semibold">Accounts</h2>
               <Table rows={accounts} rowKey={(r) => `${r.month ?? r.year} ${r.counterparty_id}`} empty="No account entries yet."
                 columns={[
@@ -31,7 +31,7 @@ export default function Summary() {
                   { head: 'Balance at end', number: true, cell: (r) => <Money paisa={r.closing_balance_paisa} strong /> },
                 ]} />
             </section>
-            <section>
+            <section className="min-w-0">
               <h2 className="mb-2 font-semibold">Personal expenses</h2>
               <Table rows={expenses.filter((r) => r.spent_paisa !== 0)} rowKey={(r) => `${r.month ?? r.year} ${r.category_id}`} empty="No expenses yet."
                 columns={[

@@ -78,13 +78,13 @@ export function SlipField({ label, file, onFile, disabled }: {
           setOver(false);
           if (!disabled) void take(e.dataTransfer.files[0]);
         }}
-        className={`mt-1 flex min-h-20 flex-wrap items-center gap-3 rounded-md border border-dashed p-3 ${over ? 'border-brand bg-brand-tint' : 'border-soft/60 bg-paper'}`}
+        className={`mt-1 flex min-h-20 flex-wrap items-center gap-3 rounded-lg border border-dashed p-3 ${over ? 'border-brand bg-brand-tint' : 'border-soft/60 bg-field'}`}
       >
         {file && preview ? (
           <>
             <img src={preview} alt="Selected slip" className="h-16 w-16 rounded border border-rule object-cover" />
             <span className="min-w-0 flex-1 truncate">{file.name}</span>
-            <button type="button" className="btn-text text-out" disabled={disabled} onClick={() => onFile(null)}>Remove</button>
+            <button type="button" className="btn-text btn-danger" disabled={disabled} onClick={() => onFile(null)}>Remove</button>
           </>
         ) : (
           <>

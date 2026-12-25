@@ -30,7 +30,7 @@ export default function Expenses() {
           return (
             <>
               <SummaryBoxes items={[
-                { label: `Spent in ${formatMonth(month)}`, value: formatPaisa(live.reduce((s, e) => s + e.amount_paisa, 0)) },
+                { label: `Spent in ${formatMonth(month)}`, value: formatPaisa(live.reduce((s, e) => s + e.amount_paisa, 0)), lead: true },
                 ...top.map(([label, paisa]) => ({ label, value: formatPaisa(paisa) })),
               ]} />
               <ShowOld count={entries.filter((e) => e.state === 'voided').length} value={showOld} onChange={setShowOld} />
