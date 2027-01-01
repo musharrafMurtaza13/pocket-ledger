@@ -7,13 +7,16 @@ export const ENTRY_LABELS: Record<EntryType, { label: string; hint: string }> = 
   returned: { label: 'Returned', hint: 'Unhon ne aap ke paise wapas kiye. Baqi raqam khud kam ho jayegi.' },
   borrowed: { label: 'Borrowed', hint: 'Aap ne un se paise liye. Yeh raqam aap ne wapas karni hai.' },
   repaid: { label: 'Repaid', hint: 'Aap ne un ke paise wapas kiye.' },
-  cash_in: { label: 'Money in', hint: 'Salary ya jo cash abhi aap ke paas hai, woh yahan likhein.' },
+  cash_in: { label: 'Money in', hint: 'Salary ya koi aur paisa jo aap ko mila, woh yahan likhein.' },
+  transfer: { label: 'Transfer', hint: 'Apne hi paise ek jagah se doosri jagah. Yeh na kharcha hai, na udhaar. Misaal: bank se nikal kar cash.' },
 };
 
 export const HINTS = {
   dashboard: 'Neeche boxes mein dekhein: aap ke paas kitna cash hai, kitna kharcha hua, aur kis se kitna lena ya dena hai.',
   expenses: 'Yahan sirf apna aur ghar ka kharcha likhein. Kisi ko diye hue paise Accounts mein likhein.',
   accounts: 'Jis ko paise diye ya jis se liye, us ka account yahan banayein. Misaal: Huzaifa.',
+  wallets: 'Aap ke bank aur cash. Har entry mein account chunein, balance khud update hota rahega.',
+  walletOpening: 'Jo balance likhein ge, hisaab usi se shuru hoga. Is tareekh se pehle ki entries mein bank chunne ki zaroorat nahi.',
   notes: 'Memo likhna zaroori nahi. Baad mein bhi likh ya badal sakte hain.',
   receipt: 'Slip ki photo lagayein. Internet na ho to photo baad mein khud upload ho jayegi.',
   slipWeb: 'Photo yahan drag kar ke chhorein, ya copy kar ke Ctrl+V dabayein.',

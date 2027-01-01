@@ -96,6 +96,30 @@ const MIGRATIONS = [
   create index outbox_row on outbox (row_id);
   create table sync_cursors (table_name text primary key, updated_at text not null);
   `,
+  // Transfers between my own banks and cash, entered on the web, do not change my total.
+  `
+  alter table entries drop column cash_delta_paisa;
+  alter table entries add column cash_delta_paisa integer generated always as (
+    (case when entry_type in ('cash_in', 'returned', 'borrowed') then amount_paisa
+          when entry_type = 'transfer' then 0 else -amount_paisa end)
+    * (case when reverses_id is null then 1 else -1 end)) virtual;
+  `,
+  // Banks and cash. Rows that must reach the server together (an edit, a split
+  // payment) share a batch. Entries are read again to fill in their banks.
+  `
+  create table wallets (
+    id text primary key, user_id text not null, name text not null, kind text not null,
+    opening_paisa integer not null, opening_on text not null, is_archived integer not null default 0,
+    created_at text not null
+  );
+  alter table entries add column wallet_id text;
+  alter table entries add column to_wallet_id text;
+  create index entries_wallet on entries (wallet_id) where wallet_id is not null;
+  create index entries_to_wallet on entries (to_wallet_id) where to_wallet_id is not null;
+  create index entries_recent on entries (recorded_at);
+  alter table outbox add column batch text;
+  delete from sync_cursors where table_name = 'ledger_entries';
+  `,
 ];
 
 export async function migrateLocalDb(db: SqlDb): Promise<void> {

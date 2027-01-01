@@ -39,6 +39,7 @@ export default function Expenses() {
                   { head: 'Date', cell: (e) => <span className="whitespace-nowrap">{formatDay(e.occurred_on)}</span> },
                   { head: 'Category', cell: (e) => <>{e.category_name}{e.state === 'void_entry' && ' (void)'}</> },
                   { head: 'Memo', cell: (e) => <span className="break-words">{e.notes}</span> },
+                  { head: 'Bank / Cash', cell: (e) => <span className="whitespace-nowrap">{e.wallet_name ?? <span className="text-soft">–</span>}</span> },
                   { head: 'Amount', number: true, cell: (e) => <Money paisa={e.reverses_id ? -e.amount_paisa : e.amount_paisa} /> },
                   { head: 'Actions', number: true, cell: (e) => <EntryActions entry={e} onChanged={load.reload} /> },
                 ]} />

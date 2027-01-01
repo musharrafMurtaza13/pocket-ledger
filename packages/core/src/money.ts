@@ -11,6 +11,9 @@ export function parseRupees(input: string): number | null {
   return paisa > 0 && paisa <= MAX_PAISA ? paisa : null;
 }
 
+/** Like parseRupees, but a bank balance may also be zero. */
+export const parseBalance = (input: string): number | null => (/^\s*0+(\.0{1,2})?\s*$/.test(input) ? 0 : parseRupees(input));
+
 /** 10000000 -> "Rs. 100,000". Paisa are shown only when there are any. */
 export function formatPaisa(paisa: number, options: { prefix?: boolean } = {}): string {
   const abs = Math.abs(paisa);

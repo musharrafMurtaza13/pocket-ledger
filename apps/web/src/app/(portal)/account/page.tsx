@@ -55,6 +55,7 @@ function Account() {
                   { head: 'Date', cell: (e) => <span className="whitespace-nowrap">{formatDay(e.occurred_on)}</span> },
                   { head: 'Type', cell: typeLabel },
                   { head: 'Memo', cell: (e) => <span className="break-words">{e.notes}</span> },
+                  { head: 'Bank / Cash', cell: (e) => <span className="whitespace-nowrap">{e.wallet_name ?? <span className="text-soft">–</span>}</span> },
                   { head: 'Given', number: true, cell: (e) => <Money paisa={side(e, 'sent', 'repaid')} /> },
                   { head: 'Received', number: true, cell: (e) => <Money paisa={side(e, 'returned', 'borrowed')} /> },
                   { head: 'Balance', number: true, cell: (e) => <Money paisa={e.running_balance_paisa} strong /> },

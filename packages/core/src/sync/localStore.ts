@@ -1,6 +1,6 @@
 import {
-  cleanNotes, makeEntry, makeVoid, receiptPath,
-  type Category, type Counterparty, type EntryType, type LedgerEntry, type MakeContext, type NewEntry, type Receipt,
+  cleanNotes, makeEdit, makeEntry, makeVoid, receiptPath,
+  type Category, type Counterparty, type EntryType, type LedgerEntry, type MakeContext, type NewEntry, type Receipt, type Wallet,
 } from '../entries';
 import { monthRange } from '../dates';
 import type { SqlDb } from './localDb';
@@ -15,15 +15,31 @@ export interface OutboxOp {
   attempts: number;
   next_attempt_at: number;
   last_error: string | null;
+  /** Entries with the same batch are saved on the server together or not at all. */
+  batch: string | null;
 }
 
 export type EntryView = LedgerEntry & {
   counterparty_name: string | null;
   category_name: string | null;
   state: 'posted' | 'voided' | 'void_entry';
+  wallet_name: string | null;
+  to_wallet_name: string | null;
   receipt_count: number;
+  /** 1 while the entry, its memo or a slip is only on this phone. */
   is_pending: number;
+  /** 1 when the server refused it. */
+  is_blocked: number;
 };
+export type WalletBalance = Wallet & { balance_paisa: number };
+export type WalletRow = EntryView & { wallet_delta_paisa: number; running_balance_paisa: number };
+export interface NewSlip {
+  id: string;
+  localUri: string;
+  sizeBytes: number;
+}
+/** Marks a slip that is on the server but not on this phone. The rest is its storage path. */
+export const REMOTE_SLIP = 'remote:';
 export type AccountRow = EntryView & { running_balance_paisa: number };
 export interface AccountBalance {
   id: string;
@@ -43,20 +59,33 @@ export interface PeriodRow {
 }
 
 const ENTRY_COLUMNS =
-  'id, user_id, idempotency_key, entry_type, counterparty_id, category_id, amount_paisa, occurred_on, recorded_at, notes, reverses_id';
+  'id, user_id, idempotency_key, entry_type, counterparty_id, category_id, amount_paisa, occurred_on, recorded_at, notes, reverses_id, wallet_id, to_wallet_id';
 
 const ENTRY_VIEW = `
   select e.id, e.user_id, e.idempotency_key, e.entry_type, e.counterparty_id, e.category_id, e.amount_paisa,
-         e.occurred_on, e.recorded_at, e.notes, e.reverses_id,
+         e.occurred_on, e.recorded_at, e.notes, e.reverses_id, e.wallet_id, e.to_wallet_id,
+         w.name as wallet_name, t.name as to_wallet_name,
          c.name as counterparty_name, k.name as category_name,
          case when e.reverses_id is not null then 'void_entry'
               when exists (select 1 from entries v where v.reverses_id = e.id) then 'voided'
               else 'posted' end as state,
          (select count(*) from receipts r where r.entry_id = e.id) as receipt_count,
-         exists (select 1 from outbox o where o.row_id = e.id) as is_pending
+         exists (select 1 from outbox o where o.row_id = e.id or o.row_id in (select id from receipts where entry_id = e.id)) as is_pending,
+         exists (select 1 from outbox o where o.status = 'blocked'
+                    and (o.row_id = e.id or o.row_id in (select id from receipts where entry_id = e.id))) as is_blocked
     from entries e
     left join counterparties c on c.id = e.counterparty_id
-    left join categories k on k.id = e.category_id`;
+    left join categories k on k.id = e.category_id
+    left join wallets w on w.id = e.wallet_id
+    left join wallets t on t.id = e.to_wallet_id`;
+const POSTED = 'e.reverses_id is null and not exists (select 1 from entries v where v.reverses_id = e.id)';
+
+// Every movement of every bank. A transfer appears twice, once on each side.
+const WALLET_MOVES = `
+  select id as entry_id, wallet_id, case when entry_type <> 'transfer' then cash_delta_paisa
+         when reverses_id is null then -amount_paisa else amount_paisa end as delta from entries where wallet_id is not null
+  union all
+  select id, to_wallet_id, case when reverses_id is null then amount_paisa else -amount_paisa end from entries where to_wallet_id is not null`;
 
 /**
  * The phone's own ledger. Every write saves the row and its outbox record in
@@ -82,25 +111,72 @@ export class LocalStore {
   }
 
   async addEntry(input: NewEntry): Promise<LedgerEntry> {
-    const row = makeEntry(input, this.ctx);
-    await this.insertNew(row);
-    return row;
+    return (await this.addEntries([{ input }]))[0]!;
+  }
+
+  /** One payment, split over two or more banks when there are several parts. Entries and slips are saved together. */
+  async addEntries(parts: { input: NewEntry; slip?: NewSlip | null }[]): Promise<LedgerEntry[]> {
+    const rows = parts.map((p) => makeEntry(p.input, this.ctx));
+    await this.db.transaction(async (tx) => {
+      await this.insertBatch(tx, rows);
+      for (const [i, { slip }] of parts.entries()) if (slip) await this.insertSlip(tx, rows[i]!.id, slip);
+    });
+    return rows;
+  }
+
+  /**
+   * Looks like an ordinary edit. Underneath, the old entry is voided and a
+   * corrected one is added, and both reach the server in one request. The
+   * slips go along, even those that are not on this phone.
+   */
+  async editEntry(entryId: string, input: NewEntry): Promise<LedgerEntry> {
+    const original = await this.openEntry(entryId);
+    const { voided, next } = makeEdit(original, input, this.ctx);
+    const slips = await this.receipts(entryId);
+    await this.db.transaction(async (tx) => {
+      await this.insertBatch(tx, [voided, next]);
+      for (const slip of slips) {
+        await this.insertSlip(tx, next.id, { id: this.ctx.newId(), localUri: slip.local_uri ?? REMOTE_SLIP + slip.storage_path, sizeBytes: slip.size_bytes });
+      }
+    });
+    return next;
+  }
+
+  private async openEntry(id: string): Promise<LedgerEntry> {
+    const [entry] = await this.db.all<LedgerEntry>(`select ${ENTRY_COLUMNS} from entries where id = ?`, [id]);
+    if (!entry) throw new Error('Entry not found');
+    const [done] = await this.db.all('select 1 from entries where reverses_id = ?', [id]);
+    if (done) throw new Error('This entry is already voided');
+    return entry;
   }
 
   async voidEntry(entryId: string, reason: string | null): Promise<LedgerEntry> {
-    const [original] = await this.db.all<LedgerEntry>(`select ${ENTRY_COLUMNS} from entries where id = ?`, [entryId]);
-    if (!original) throw new Error('Entry not found');
-    const [done] = await this.db.all('select 1 from entries where reverses_id = ?', [entryId]);
-    if (done) throw new Error('This entry is already voided');
-    const row = makeVoid(original, reason, this.ctx);
-    await this.insertNew(row);
+    const row = makeVoid(await this.openEntry(entryId), reason, this.ctx);
+    await this.db.transaction((tx) => this.insertBatch(tx, [row]));
     return row;
   }
 
-  private insertNew(row: LedgerEntry): Promise<void> {
-    return this.db.transaction(async (tx) => {
+  private async insertBatch(tx: SqlDb, rows: LedgerEntry[]): Promise<void> {
+    const batch = rows.length > 1 ? this.ctx.newId() : null;
+    for (const row of rows) {
       await putEntry(tx, row);
-      await enqueue(tx, 'entry.insert', row.id);
+      await enqueue(tx, 'entry.insert', row.id, batch);
+    }
+  }
+
+  private async insertSlip(tx: SqlDb, entryId: string, file: NewSlip): Promise<void> {
+    const row: Receipt = {
+      id: file.id, user_id: this.ctx.userId, entry_id: entryId,
+      storage_path: receiptPath(this.ctx.userId, entryId, file.id), size_bytes: file.sizeBytes,
+    };
+    await putReceipt(tx, row, file.localUri);
+    await enqueue(tx, 'receipt.upload', row.id);
+  }
+
+  /** Banks are added and changed with internet on, then kept here. Entries never need it. */
+  saveWallets(rows: Wallet[]): Promise<void> {
+    return this.db.transaction(async (tx) => {
+      for (const row of rows) await putWallet(tx, { ...row, created_at: this.ctx.now().toISOString() });
     });
   }
 
@@ -112,15 +188,8 @@ export class LocalStore {
   }
 
   /** `localUri` must already be in permanent app storage, not a camera cache. */
-  async attachReceipt(entryId: string, file: { id: string; localUri: string; sizeBytes: number }): Promise<void> {
-    const row: Receipt = {
-      id: file.id, user_id: this.ctx.userId, entry_id: entryId,
-      storage_path: receiptPath(this.ctx.userId, entryId, file.id), size_bytes: file.sizeBytes,
-    };
-    await this.db.transaction(async (tx) => {
-      await putReceipt(tx, row, file.localUri);
-      await enqueue(tx, 'receipt.upload', row.id);
-    });
+  attachReceipt(entryId: string, file: NewSlip): Promise<void> {
+    return this.db.transaction((tx) => this.insertSlip(tx, entryId, file));
   }
 
   // ------------------------------------------------------------------- reads
@@ -140,6 +209,27 @@ export class LocalStore {
 
   categories(): Promise<Category[]> {
     return this.db.all('select * from categories order by sort_order, name');
+  }
+
+  /** Banks and cash with what each holds now, in the order they were added. */
+  async wallets(): Promise<WalletBalance[]> {
+    const rows = await this.db.all<WalletBalance>(
+      `select w.*, w.opening_paisa + coalesce((select sum(m.delta) from (${WALLET_MOVES}) m where m.wallet_id = w.id), 0) as balance_paisa
+         from wallets w order by w.created_at, w.kind, w.name`,
+    );
+    return rows.map((w) => ({ ...w, is_archived: Boolean(w.is_archived) }));
+  }
+
+  /** Whole history of one bank, oldest first. */
+  walletLedger(walletId: string): Promise<WalletRow[]> {
+    return this.db.all(
+      `select v.*, m.delta as wallet_delta_paisa,
+              w.opening_paisa + sum(m.delta) over (order by v.occurred_on, v.recorded_at, v.id rows unbounded preceding) as running_balance_paisa
+         from (${ENTRY_VIEW} where e.wallet_id = ?1 or e.to_wallet_id = ?1) v
+         join (${WALLET_MOVES}) m on m.entry_id = v.id and m.wallet_id = ?1 join wallets w on w.id = ?1
+        order by v.occurred_on, v.recorded_at, v.id`,
+      [walletId],
+    );
   }
 
   accounts(): Promise<AccountBalance[]> {
@@ -168,8 +258,16 @@ export class LocalStore {
     );
   }
 
+  /** The bank or cash used last, offered first next time. */
+  async lastWalletId(): Promise<string | null> {
+    const [row] = await this.db.all<{ wallet_id: string }>(
+      `select wallet_id from entries where wallet_id is not null and entry_type <> 'transfer' and reverses_id is null order by recorded_at desc limit 1`,
+    );
+    return row?.wallet_id ?? null;
+  }
+
   recentEntries(limit: number): Promise<EntryView[]> {
-    return this.db.all(`${ENTRY_VIEW} order by e.recorded_at desc limit ?`, [limit]);
+    return this.db.all(`${ENTRY_VIEW} where ${POSTED} order by e.recorded_at desc limit ?`, [limit]);
   }
 
   async entry(id: string): Promise<EntryView | null> {
@@ -246,7 +344,15 @@ export class LocalStore {
         const row = await one<Counterparty>('select * from counterparties where id = ?');
         return row && { kind: op.kind, row: { ...row, is_archived: Boolean(row.is_archived) } };
       }
-      case 'entry.insert':
+      case 'entry.insert': {
+        const rows = await this.db.all<LedgerEntry>(
+          op.batch
+            ? `select ${ENTRY_COLUMNS} from entries where id in (select row_id from outbox where batch = ? and kind = 'entry.insert') order by reverses_id is null, recorded_at, id`
+            : `select ${ENTRY_COLUMNS} from entries where id = ?`,
+          [op.batch ?? op.row_id],
+        );
+        return rows.length ? { kind: op.kind, rows } : null;
+      }
       case 'entry.notes': {
         const row = await one<LedgerEntry>(`select ${ENTRY_COLUMNS} from entries where id = ?`);
         return row && { kind: op.kind, row };
@@ -259,21 +365,32 @@ export class LocalStore {
   }
 
   completeOp(seq: number): Promise<void> {
-    return this.db.run('delete from outbox where seq = ?', [seq]);
+    return this.db.run(`delete from outbox where ${SAME_BATCH}`, [seq]);
   }
 
   delayOp(seq: number, nextAttemptAt: number, error: string): Promise<void> {
     return this.db.run(
-      'update outbox set attempts = attempts + 1, next_attempt_at = ?, last_error = ? where seq = ?',
-      [nextAttemptAt, error, seq],
+      `update outbox set attempts = attempts + 1, next_attempt_at = ?2, last_error = ?3 where ${SAME_BATCH}`,
+      [seq, nextAttemptAt, error],
     );
   }
 
   blockOp(seq: number, error: string): Promise<void> {
     return this.db.run(
-      `update outbox set attempts = attempts + 1, status = 'blocked', last_error = ? where seq = ?`,
-      [error, seq],
+      `update outbox set attempts = attempts + 1, status = 'blocked', last_error = ?2 where ${SAME_BATCH}`,
+      [seq, error],
     );
+  }
+
+  /** Gives up on an item the server keeps refusing, at the user's wish. */
+  discardOp(op: OutboxOp): Promise<void> {
+    return this.db.transaction(async (tx) => {
+      if (op.kind === 'entry.insert') return dropEntry(tx, op.row_id);
+      if (op.kind === 'receipt.upload') await tx.run('delete from receipts where id = ?', [op.row_id]);
+      await tx.run('delete from outbox where seq = ?', [op.seq]);
+      // The server's own text comes back with the next pull.
+      if (op.kind === 'entry.notes') await tx.run(`delete from sync_cursors where table_name = 'ledger_entries'`);
+    });
   }
 
   /** Removes a row the server refused because another device already voided the same entry. */
@@ -286,11 +403,16 @@ export class LocalStore {
     return row?.updated_at ?? null;
   }
 
-  /** Saves one page from the server together with its cursor. Local edits still in the queue win. */
-  applyPulled<T extends PullTable>(table: T, rows: PullRows[T][]): Promise<void> {
+  /**
+   * Saves one page from the server together with its cursor. Local edits still in the queue win.
+   * Returns how many local changes gave way because the entry was already voided elsewhere.
+   */
+  applyPulled<T extends PullTable>(table: T, rows: PullRows[T][]): Promise<number> {
     return this.db.transaction(async (tx) => {
+      let dropped = 0;
       for (const row of rows) {
         const queued = (await tx.all<{ kind: OpKind }>('select kind from outbox where row_id = ?', [row.id])).map((o) => o.kind);
+        if (table === 'wallets') await putWallet(tx, row as PullRows['wallets']);
         if (table === 'categories') await putCategory(tx, row as PullRows['categories']);
         if (table === 'receipts') await putReceipt(tx, row as PullRows['receipts'], null);
         if (table === 'counterparties' && queued.length === 0) await putCounterparty(tx, row as PullRows['counterparties']);
@@ -299,6 +421,7 @@ export class LocalStore {
           if (e.reverses_id) {
             const clash = await tx.all<{ id: string }>('select id from entries where reverses_id = ? and id <> ?', [e.reverses_id, e.id]);
             for (const c of clash) await dropEntry(tx, c.id);
+            dropped += clash.length;
           }
           // One timestamp format everywhere, or text sorting in SQLite would break.
           await putEntry(tx, { ...e, recorded_at: new Date(e.recorded_at).toISOString() }, queued.length > 0);
@@ -311,18 +434,39 @@ export class LocalStore {
           [table, last.updated_at],
         );
       }
+      return dropped;
     });
   }
 }
 
-const enqueue = (tx: SqlDb, kind: OpKind, rowId: string) =>
-  tx.run('insert into outbox (kind, row_id) values (?, ?)', [kind, rowId]);
+// One reply answers for the whole batch.
+const SAME_BATCH = 'seq = ?1 or batch = (select batch from outbox where seq = ?1)';
 
-async function dropEntry(tx: SqlDb, id: string) {
+const enqueue = (tx: SqlDb, kind: OpKind, rowId: string, batch: string | null = null) =>
+  tx.run('insert into outbox (kind, row_id, batch) values (?, ?, ?)', [kind, rowId, batch]);
+
+/** Removes an unsent entry with everything that goes with it: the other half of its edit or split, and a void of it. */
+async function dropEntry(tx: SqlDb, id: string, seen = new Set<string>()) {
+  if (seen.has(id)) return;
+  seen.add(id);
+  const linked = await tx.all<{ id: string }>(
+    `select row_id as id from outbox where batch in (select batch from outbox where row_id = ?1 and kind = 'entry.insert')
+      union select id from entries where reverses_id = ?1`,
+    [id],
+  );
+  for (const l of linked) await dropEntry(tx, l.id, seen);
   await tx.run('delete from outbox where row_id = ? or row_id in (select id from receipts where entry_id = ?)', [id, id]);
   await tx.run('delete from receipts where entry_id = ?', [id]);
   await tx.run('delete from entries where id = ?', [id]);
 }
+
+const putWallet = (tx: SqlDb, w: Wallet & { created_at: string }) =>
+  tx.run(
+    `insert into wallets (id, user_id, name, kind, opening_paisa, opening_on, is_archived, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)
+     on conflict (id) do update set name = excluded.name, kind = excluded.kind, opening_paisa = excluded.opening_paisa,
+       opening_on = excluded.opening_on, is_archived = excluded.is_archived`,
+    [w.id, w.user_id, w.name, w.kind, w.opening_paisa, w.opening_on, w.is_archived ? 1 : 0, w.created_at],
+  );
 
 const putCategory = (tx: SqlDb, c: Category) =>
   tx.run(
@@ -340,10 +484,10 @@ const putCounterparty = (tx: SqlDb, c: Counterparty) =>
 
 const putEntry = (tx: SqlDb, e: LedgerEntry, keepLocalNotes = false) =>
   tx.run(
-    `insert into entries (${ENTRY_COLUMNS}) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     on conflict (id) do ${keepLocalNotes ? 'nothing' : 'update set notes = excluded.notes'}`,
+    `insert into entries (${ENTRY_COLUMNS}) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     on conflict (id) do update set wallet_id = excluded.wallet_id, to_wallet_id = excluded.to_wallet_id${keepLocalNotes ? '' : ', notes = excluded.notes'}`,
     [e.id, e.user_id, e.idempotency_key, e.entry_type, e.counterparty_id, e.category_id, e.amount_paisa,
-     e.occurred_on, e.recorded_at, e.notes, e.reverses_id],
+     e.occurred_on, e.recorded_at, e.notes, e.reverses_id, e.wallet_id ?? null, e.to_wallet_id ?? null],
   );
 
 const putReceipt = (tx: SqlDb, r: Receipt, localUri: string | null) =>

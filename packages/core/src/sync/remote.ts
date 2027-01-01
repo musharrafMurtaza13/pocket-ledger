@@ -1,8 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { Category, Counterparty, LedgerEntry, Receipt } from '../entries';
+import type { Category, Counterparty, LedgerEntry, Receipt, Wallet } from '../entries';
 
 /** Worth retrying: no signal, server busy, session being refreshed. */
 export class TransientError extends Error {}
+
+/** The app is newer than the database: a SQL file has not been run yet. Nothing is lost, it just waits. */
+export class ServerBehindError extends TransientError {}
+const NOT_THERE = ['PGRST205', 'PGRST204', 'PGRST202', '42P01', '42703'];
 
 /** Retrying the same request will fail the same way. */
 export class PermanentError extends Error {
@@ -11,9 +15,10 @@ export class PermanentError extends Error {
   }
 }
 
-export type PullTable = 'categories' | 'counterparties' | 'ledger_entries' | 'receipts';
+export type PullTable = 'wallets' | 'categories' | 'counterparties' | 'ledger_entries' | 'receipts';
 export type Pulled<T> = T & { updated_at: string };
 export interface PullRows {
+  wallets: Pulled<Wallet & { created_at: string }>;
   categories: Pulled<Category>;
   counterparties: Pulled<Counterparty>;
   ledger_entries: Pulled<LedgerEntry>;
@@ -30,18 +35,21 @@ export interface Remote {
   insertCounterparty(row: Counterparty): Promise<void>;
   updateCounterparty(row: Counterparty): Promise<void>;
   insertEntry(row: LedgerEntry): Promise<void>;
-  /** Both rows are saved or neither is. */
-  replaceEntry(voided: LedgerEntry, next: LedgerEntry): Promise<void>;
+  /** All rows are saved or none is. Used for an edit and for one payment split over two banks. */
+  insertEntries(rows: LedgerEntry[]): Promise<void>;
+  insertWallets(rows: Wallet[]): Promise<void>;
+  updateWallet(row: Wallet): Promise<void>;
   updateNotes(entryId: string, notes: string | null): Promise<void>;
   uploadReceipt(row: Receipt, bytes: ArrayBuffer): Promise<void>;
   pull<T extends PullTable>(table: T, after: Cursor | null, limit: number): Promise<PullRows[T][]>;
 }
 
 const COLUMNS: Record<PullTable, string> = {
+  wallets: 'id,user_id,name,kind,opening_paisa,opening_on,is_archived,created_at,updated_at',
   categories: 'id,user_id,slug,name,hint,sort_order,updated_at',
   counterparties: 'id,user_id,name,phone,notes,is_archived,updated_at',
   ledger_entries:
-    'id,user_id,idempotency_key,entry_type,counterparty_id,category_id,amount_paisa,occurred_on,recorded_at,notes,reverses_id,updated_at',
+    'id,user_id,idempotency_key,entry_type,counterparty_id,category_id,amount_paisa,occurred_on,recorded_at,notes,reverses_id,wallet_id,to_wallet_id,updated_at',
   receipts: 'id,user_id,entry_id,storage_path,size_bytes,updated_at',
 };
 
@@ -55,6 +63,7 @@ function check({ error, status }: Result): void {
   if (status === 0 || status === 401 || status === 408 || status === 429 || status >= 500) {
     throw new TransientError(error.message);
   }
+  if (error.code && NOT_THERE.includes(error.code)) throw new ServerBehindError(error.message);
   throw new PermanentError(error.message, error.code ?? String(status), /constraint "([^"]+)"/.exec(error.message)?.[1]);
 }
 
@@ -79,13 +88,19 @@ export function createRemote(supabase: SupabaseClient): Remote {
           .upsert(row, { onConflict: 'user_id,idempotency_key', ignoreDuplicates: true }),
       );
     },
-    async replaceEntry(voided, next) {
-      // One request with two rows is one INSERT, so Postgres keeps it all or nothing.
+    async insertEntries(rows) {
+      // One request is one INSERT, so Postgres keeps it all or nothing.
       check(
         await supabase
           .from('ledger_entries')
-          .upsert([voided, next], { onConflict: 'user_id,idempotency_key', ignoreDuplicates: true }),
+          .upsert(rows, { onConflict: 'user_id,idempotency_key', ignoreDuplicates: true }),
       );
+    },
+    async insertWallets(rows) {
+      check(await supabase.from('wallets').upsert(rows, { onConflict: 'id', ignoreDuplicates: true }));
+    },
+    async updateWallet({ id, name, kind, opening_paisa, opening_on, is_archived }) {
+      check(await supabase.from('wallets').update({ name, kind, opening_paisa, opening_on, is_archived }).eq('id', id));
     },
     async updateNotes(entryId, notes) {
       check(await supabase.from('ledger_entries').update({ notes }).eq('id', entryId));

@@ -10,3 +10,7 @@ next-env.d.ts
 !.env.example
 /apps/mobile/android/
 /apps/mobile/ios/
+*.apk
+*.jks
+keystore.properties
+_to_delete/

@@ -1,5 +1,5 @@
 'use client';
-import { ENTRY_LABELS, formatDay, formatPaisa, HINTS, type LedgerEntry } from '@pocket-ledger/core';
+import { ENTRY_LABELS, formatDay, formatPaisa, HINTS, isMoneyIn, type LedgerEntry } from '@pocket-ledger/core';
 import { useRef, useState } from 'react';
 import { prepareVoid, saveEntry, saveNotes, slipUrls, uploadSlip, type EntryRow } from '@/lib/data';
 import { useMe } from './AuthGuard';
@@ -96,15 +96,19 @@ export function EntryActions({ entry, onChanged }: { entry: EntryRow; onChanged:
 export const voidClass = (e: { state: string }) =>
   e.state === 'voided' ? 'text-soft [&_td]:line-through [&_td:has(button)]:no-underline' : e.state === 'void_entry' ? 'text-soft' : '';
 
-const MONEY_IN = ['cash_in', 'returned', 'borrowed'];
-/** Green with a down arrow when money came to you, orange with an up arrow when it left. */
+/** Who or what an entry was for. */
+export const entryFor = (e: EntryRow) =>
+  e.entry_type === 'transfer' ? `${e.wallet_name} → ${e.to_wallet_name}` : (e.counterparty_name ?? e.category_name ?? '');
+
+/** Green with a down arrow when money came to you, orange with an up arrow when it left, plain for your own transfers. */
 export function typeLabel(e: EntryRow) {
   const live = e.state === 'posted';
-  const came = MONEY_IN.includes(e.entry_type);
+  const own = e.entry_type === 'transfer';
+  const came = isMoneyIn(e.entry_type);
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full py-0.5 pr-2.5 pl-1.5 text-xs font-semibold whitespace-nowrap ${!live ? 'bg-page text-soft' : came ? 'bg-in-tint text-in' : 'bg-out-tint text-out'}`}>
+    <span className={`inline-flex items-center gap-1 rounded-full py-0.5 pr-2.5 pl-1.5 text-xs font-semibold whitespace-nowrap ${!live || own ? 'bg-page text-soft' : came ? 'bg-in-tint text-in' : 'bg-out-tint text-out'}`}>
       <svg viewBox="0 0 12 12" className="size-3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <path d={came ? 'M6 2v8M2.5 6.5 6 10l3.5-3.5' : 'M6 10V2M2.5 5.5 6 2l3.5 3.5'} />
+        <path d={own ? 'M1.5 4h8M7 1.5 9.5 4 7 6.5M10.5 8.5h-8M5 6 2.5 8.5 5 11' : came ? 'M6 2v8M2.5 6.5 6 10l3.5-3.5' : 'M6 10V2M2.5 5.5 6 2l3.5 3.5'} />
       </svg>
       {ENTRY_LABELS[e.entry_type].label}{e.state === 'void_entry' && ' (void)'}
     </span>

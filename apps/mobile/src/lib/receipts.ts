@@ -1,15 +1,10 @@
-import type { LocalStore, Receipt } from '@pocket-ledger/core';
+import { REMOTE_SLIP, TransientError, type LocalStore, type NewSlip, type Receipt } from '@pocket-ledger/core';
 import * as Crypto from 'expo-crypto';
 import { Directory, File, Paths } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
+import { within } from './net';
 import { supabase } from './supabase';
-
-export interface PreparedSlip {
-  id: string;
-  localUri: string;
-  sizeBytes: number;
-}
 
 const folder = () => {
   const dir = new Directory(Paths.document, 'receipts');
@@ -18,7 +13,7 @@ const folder = () => {
 };
 
 /** Takes or picks a photo, shrinks it, and keeps it in the app's private storage. */
-export async function getSlip(source: 'camera' | 'gallery'): Promise<PreparedSlip | null> {
+export async function getSlip(source: 'camera' | 'gallery'): Promise<NewSlip | null> {
   if (source === 'camera' && !(await ImagePicker.requestCameraPermissionsAsync()).granted) {
     throw new Error('Camera ki ijazat nahi mili. Phone settings mein ja kar allow karein.');
   }
@@ -42,16 +37,35 @@ export async function getSlip(source: 'camera' | 'gallery'): Promise<PreparedSli
   return { id, localUri: kept.uri, sizeBytes: kept.size };
 }
 
-export const readFile = (uri: string): Promise<ArrayBuffer> => new File(uri).arrayBuffer();
+async function download(path: string, to: File): Promise<string> {
+  const late = () => new TransientError('Slow internet');
+  const { data, error } = await supabase.storage.from('receipts').createSignedUrl(path, 180);
+  if (error) throw new TransientError(error.message);
+  // Saved under a temporary name first, so a broken download is never taken for the photo.
+  const part = new File(Paths.cache, `${Crypto.randomUUID()}.part`);
+  await within(120_000, File.downloadFileAsync(data.signedUrl, part), late).catch((e: Error) => {
+    throw new TransientError(e.message);
+  });
+  await part.move(to);
+  return to.uri;
+}
+
+/** For the upload queue. A slip carried over by an edit may have to be fetched first. */
+export async function readFile(uri: string): Promise<ArrayBuffer> {
+  if (!uri.startsWith(REMOTE_SLIP)) return new File(uri).arrayBuffer();
+  const path = uri.slice(REMOTE_SLIP.length);
+  const cached = new File(folder(), path.split('/').at(-1)!);
+  if (!cached.exists) await download(path, cached);
+  return cached.arrayBuffer();
+}
 
 /** The photo on this phone, downloaded first if it was added on another device. */
 export async function localSlip(receipt: Receipt & { local_uri: string | null }): Promise<string> {
-  if (receipt.local_uri && new File(receipt.local_uri).exists) return receipt.local_uri;
-  const cached = new File(folder(), `${receipt.id}.jpg`);
-  if (cached.exists) return cached.uri;
-  const { data, error } = await supabase.storage.from('receipts').createSignedUrl(receipt.storage_path, 60);
-  if (error) throw error;
-  return (await File.downloadFileAsync(data.signedUrl, cached)).uri;
+  const carried = receipt.local_uri?.startsWith(REMOTE_SLIP);
+  if (receipt.local_uri && !carried && new File(receipt.local_uri).exists) return receipt.local_uri;
+  const path = carried ? receipt.local_uri!.slice(REMOTE_SLIP.length) : receipt.storage_path;
+  const cached = new File(folder(), path.split('/').at(-1)!); // files are named by the slip's id
+  return cached.exists ? cached.uri : download(path, cached);
 }
 
 export async function slipDataUri(store: LocalStore, entryId: string): Promise<string[]> {

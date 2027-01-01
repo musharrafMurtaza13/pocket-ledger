@@ -2,15 +2,17 @@
   "expo": {
     "name": "Pocket Ledger",
     "slug": "pocket-ledger",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "orientation": "portrait",
     "scheme": "pocketledger",
     "platforms": ["android"],
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "icon": "./art/icon.png",
     "android": {
       "package": "com.pocketledger.app",
+      "versionCode": 1,
       "allowBackup": false,
+      "blockedPermissions": ["android.permission.SYSTEM_ALERT_WINDOW"],
       "adaptiveIcon": { "foregroundImage": "./art/adaptive.png", "monochromeImage": "./art/adaptive.png", "backgroundColor": "#0E5A45" }
     },
     "plugins": [

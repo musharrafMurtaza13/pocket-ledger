@@ -7,11 +7,11 @@ import { createSqlDb, LocalStore, migrateLocalDb, PermanentError, TransientError
 const supabaseDir = new URL('../../../supabase/', import.meta.url);
 export const sql = (path: string) => readFileSync(new URL(path, supabaseDir), 'utf8');
 
-/** A real Postgres (compiled to WebAssembly) with every migration applied. */
-export async function freshServer(): Promise<PGlite> {
+/** A real Postgres (compiled to WebAssembly) with every migration applied, or only those up to a version. */
+export async function freshServer(upTo = '9'): Promise<PGlite> {
   const pg = await PGlite.create();
   await pg.exec(sql('tests/00_supabase_stub.sql'));
-  for (const f of readdirSync(new URL('migrations/', supabaseDir)).sort()) await pg.exec(sql(`migrations/${f}`));
+  for (const f of readdirSync(new URL('migrations/', supabaseDir)).sort()) if (f.slice(0, 14) <= upTo) await pg.exec(sql(`migrations/${f}`));
   return pg;
 }
 
@@ -80,7 +80,10 @@ export function pgRemote(pg: PGlite, userId: string, net: Net): Remote {
     updateCounterparty: (r) =>
       asUser((q) => q('update counterparties set name=$1, phone=$2, notes=$3, is_archived=$4 where id=$5', [r.name, r.phone, r.notes, r.is_archived, r.id])).then(() => {}),
     insertEntry: (r) => insert('ledger_entries', r, 'user_id, idempotency_key'),
-    replaceEntry: (voided, next) => insert('ledger_entries', [voided, next], 'user_id, idempotency_key'),
+    insertEntries: (rows) => insert('ledger_entries', rows, 'user_id, idempotency_key'),
+    insertWallets: (rows) => insert('wallets', rows, 'id'),
+    updateWallet: (r) =>
+      asUser((q) => q('update wallets set name=$1, kind=$2, opening_paisa=$3, opening_on=$4, is_archived=$5 where id=$6', [r.name, r.kind, r.opening_paisa, r.opening_on, r.is_archived, r.id])).then(() => {}),
     updateNotes: (id, notes) => asUser((q) => q('update ledger_entries set notes=$1 where id=$2', [notes, id])).then(() => {}),
     async uploadReceipt({ id, user_id, entry_id, storage_path, size_bytes }) {
       if (!net.online) throw new TransientError('Network request failed');

@@ -4,7 +4,7 @@ Personal expenses and accounts with other people. Android app, web portal and on
 
 ```
 supabase/
-  migrations/        5 SQL files: tables, access rules, views, storage, admin
+  migrations/        6 SQL files: tables, access rules, views, storage, admin, banks and cash
   seed.example.sql   invite emails, make yourself super admin
   tests/             security and accounting tests in SQL
 packages/core/       shared TypeScript: money, voids, statement, hints
@@ -19,8 +19,8 @@ Where the main pieces are:
 | Piece | File |
 | --- | --- |
 | Auth guard | `apps/mobile/src/app/_layout.tsx`, `apps/web/src/components/AuthGuard.tsx` |
-| Add entry | `packages/core/src/entries.ts` (`makeEntry`), `packages/core/src/sync/localStore.ts` (`addEntry`) |
-| Running balance | `v_account_ledger` in `supabase/migrations/20261225000003_views.sql`, `accountLedger` in `localStore.ts` |
+| Add entry | `packages/core/src/entries.ts` (`makeEntry`), `packages/core/src/sync/localStore.ts` (`addEntries`, `editEntry`) |
+| Running balance | `v_account_ledger` and `v_wallet_ledger` in `supabase/migrations/20261229000006_wallets.sql`, `accountLedger` in `localStore.ts` |
 | Sync worker | `packages/core/src/sync/worker.ts` |
 | PDF and share | `apps/mobile/src/lib/statement.ts`, `apps/web/src/lib/statementPdf.ts` |
 
@@ -66,9 +66,26 @@ Expo Go does not work, because the encrypted database needs its own build.
 
 On Windows keep the project in a short path such as `D:\pl`. Android builds can fail on long paths.
 
+To make the APK yourself (the signing key is not in git; the same key is needed to install over an older version):
+
+```
+cd apps/mobile
+npx expo prebuild --platform android
+cd android
+gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a ^
+  -Pandroid.injected.signing.store.file=D:\keys\pocket-ledger-release.jks ^
+  -Pandroid.injected.signing.store.password=... -Pandroid.injected.signing.key.alias=pocketledger -Pandroid.injected.signing.key.password=...
+```
+
+The file is `apps/mobile/android/app/build/outputs/apk/release/app-release.apk`. Raise `version` and `android.versionCode` in `app.json` for every new one.
+
 ### 5. Become super admin
 
 Sign in once, then run step 2 of `supabase/seed.example.sql`.
+
+### 6. Updating a project that is already running
+
+Run only the new files in `supabase/migrations`, in name order, before you use the new code. Files you have run before must not be run again.
 
 ## Tests
 
@@ -78,7 +95,17 @@ npm run typecheck
 npm run test:db      same access rules on your own PostgreSQL 15+ (Linux or Mac)
 ```
 
+## How the phone works without internet
+
+- Opening the app and saving an entry only touch the phone's own encrypted database. Nothing on screen waits for a request.
+- Each save also adds a line to `outbox`. The sync worker sends these in order, and the entry shows **Pending** until the server has it.
+- Every request has a time limit (`apps/mobile/src/lib/net.ts`), so a weak signal that hangs counts as no signal and is tried again.
+- The sync runs while the app is open: at start, when the signal returns, after a save, and every 30 seconds while something is waiting.
+- Adding or renaming a bank is the one thing that needs internet, so that two devices do not each create their own.
+
 ## Rules to keep when you change things
+
+- Nothing may stand between opening the app and the ledger if it needs the network.
 
 - Never add an edit or delete for amounts. Add a void row and a new entry.
 - Every new table needs `user_id`, row level security, a policy and explicit grants. Supabase no longer grants access by itself.

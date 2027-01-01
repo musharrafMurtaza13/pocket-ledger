@@ -1,11 +1,12 @@
 import { createSyncWorker, LocalStore } from '@pocket-ledger/core';
 import NetInfo from '@react-native-community/netinfo';
+import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import * as Crypto from 'expo-crypto';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AppState } from 'react-native';
+import { Alert, AppState } from 'react-native';
 import { openLedger } from './localDb';
 import { readFile } from './receipts';
-import { remote, supabase } from './supabase';
+import { remote, SESSION_KEY, supabase } from './supabase';
 import { secureStorage } from './secureStorage';
 
 export interface User {
@@ -13,7 +14,7 @@ export interface User {
   email: string;
   name: string;
 }
-export type SyncState = 'idle' | 'syncing' | 'offline' | 'sign-in-needed' | 'error';
+export type SyncState = 'idle' | 'syncing' | 'offline' | 'sign-in-needed' | 'database-behind' | 'error';
 
 interface Ledger {
   user: User;
@@ -27,11 +28,12 @@ interface Ledger {
 }
 
 const USER_KEY = 'last-user';
-const UserContext = createContext<User | null | undefined>(undefined);
+const UserContext = createContext<{ user: User | null | undefined; signOut: () => Promise<void> }>({ user: undefined, signOut: async () => {} });
 const LedgerContext = createContext<Ledger | null>(null);
 
 /** undefined while loading, null when signed out. */
-export const useUser = () => useContext(UserContext);
+export const useUser = () => useContext(UserContext).user;
+export const useSignOut = () => useContext(UserContext).signOut;
 
 export function useLedger(): Ledger {
   const ledger = useContext(LedgerContext);
@@ -42,28 +44,34 @@ export function useLedger(): Ledger {
 /**
  * Remembers who is signed in apart from the login token. The token expires
  * after an hour and cannot be renewed without internet, but the owner must
- * still be able to open the app and add entries.
+ * still be able to open the app and add entries. Only the Sign out button
+ * forgets the user: a login the server ended just asks to sign in again.
  */
 export function UserProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null | undefined>(undefined);
 
   useEffect(() => {
     void secureStorage.getItem(USER_KEY).then((text) => setUser((now) => now ?? (text ? (JSON.parse(text) as User) : null)));
-    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
       if (session) {
         const { id, email = '', user_metadata } = session.user;
         const next = { id, email, name: String(user_metadata.full_name ?? email) };
         void secureStorage.setItem(USER_KEY, JSON.stringify(next));
         setUser((old) => (old?.id === id ? old : next));
-      } else if (event === 'SIGNED_OUT') {
-        void secureStorage.removeItem(USER_KEY);
-        setUser(null);
       }
     });
     return () => data.subscription.unsubscribe();
   }, []);
 
-  return <UserContext value={user}>{children}</UserContext>;
+  const signOut = useCallback(async () => {
+    await secureStorage.removeItem(USER_KEY);
+    setUser(null);
+    // Without internet the server cannot be told, so the saved login is removed here as well.
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    await secureStorage.removeItem(SESSION_KEY);
+  }, []);
+
+  return <UserContext value={{ user, signOut }}>{children}</UserContext>;
 }
 
 export function LedgerProvider({ user, loading, failed, children }: {
@@ -94,12 +102,14 @@ export function LedgerProvider({ user, loading, failed, children }: {
   const syncNow = useCallback(async () => {
     if (!worker.current) return;
     if (!(await NetInfo.fetch()).isConnected) return setSyncState('offline');
-    const { data } = await supabase.auth.getSession(); // renews an expired token when it can
-    if (data.session?.user.id !== user.id) return setSyncState('sign-in-needed');
     setSyncState('syncing');
     try {
+      const { data, error } = await supabase.auth.getSession(); // renews an expired token when it can
+      if (error && isAuthRetryableFetchError(error)) return setSyncState('offline');
+      if (data.session?.user.id !== user.id) return setSyncState('sign-in-needed');
       const result = await worker.current.sync();
-      setSyncState(result.finished ? 'idle' : 'offline');
+      setSyncState(result.finished ? 'idle' : result.serverBehind ? 'database-behind' : 'offline');
+      if (result.dropped) Alert.alert('Ek tabdeeli nahi lagi', 'Yeh entry web ya doosre phone par pehle hi badal ya void ho chuki thi. Wahan wali entry rakhi gayi hai, ek dafa dekh lein.');
       if (result.received || result.sent || result.blocked) setVersion((v) => v + 1);
     } catch {
       setSyncState('error');
@@ -111,16 +121,18 @@ export function LedgerProvider({ user, loading, failed, children }: {
     if (!store) return;
     const freshStart = () => void store.retryNow({ includeBlocked: false }).then(syncNow);
     const stopNet = NetInfo.addEventListener((s) => (s.isConnected ? freshStart() : setSyncState('offline')));
+    const { data: auth } = supabase.auth.onAuthStateChange((event) => void (event === 'SIGNED_IN' && setTimeout(freshStart)));
     const app = AppState.addEventListener('change', (s) => s === 'active' && freshStart());
     return () => {
       stopNet();
       app.remove();
+      auth.subscription.unsubscribe();
     };
   }, [store, syncNow]);
 
   // Weak signal: try again while the app is open. The worker keeps its own waiting times.
   useEffect(() => {
-    if (syncState !== 'offline' && syncState !== 'error') return;
+    if (syncState === 'idle' || syncState === 'syncing' || syncState === 'sign-in-needed') return;
     const timer = setInterval(() => void syncNow(), 30_000);
     return () => clearInterval(timer);
   }, [syncState, syncNow]);

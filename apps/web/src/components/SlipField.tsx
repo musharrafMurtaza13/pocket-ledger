@@ -38,8 +38,11 @@ export function SlipField({ label, file, onFile, disabled }: {
     if (disabled) return;
     const paste = (e: ClipboardEvent) => {
       // Several fields can be on the page. Only the one the user can reach listens.
+      if (e.defaultPrevented) return; // another slip field took it
       const own = box.current?.closest('dialog') ?? null;
       if (own ? !own.open : document.querySelector('dialog[open]')) return;
+      // A split payment has one field per bank: fill the first empty one.
+      if (file && box.current?.closest('form')?.querySelector('[data-slip="empty"]')) return;
       const image = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
       if (!image) return; // ordinary text goes to whichever input has the cursor
       e.preventDefault();
@@ -47,7 +50,7 @@ export function SlipField({ label, file, onFile, disabled }: {
     };
     document.addEventListener('paste', paste);
     return () => document.removeEventListener('paste', paste);
-  }, [disabled, take]);
+  }, [disabled, take, file]);
 
   // A photo dropped just outside the box would otherwise open in the tab and lose the form.
   useEffect(() => {
@@ -63,7 +66,7 @@ export function SlipField({ label, file, onFile, disabled }: {
   }, []);
 
   return (
-    <div ref={box} role="group" aria-label={label} className="text-sm">
+    <div ref={box} data-slip={file ? 'full' : 'empty'} role="group" aria-label={label} className="text-sm">
       <p className="font-medium">{label}</p>
       <div
         onDragOver={(e) => {

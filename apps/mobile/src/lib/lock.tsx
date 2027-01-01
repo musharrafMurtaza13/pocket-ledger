@@ -2,8 +2,8 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppState, StyleSheet, View } from 'react-native';
-import { Button, Title } from '@/components/ui';
-import { color } from '@/components/theme';
+import { Button, Top } from '@/components/ui';
+import { useTheme } from '@/components/theme';
 
 const KEY = 'app-lock';
 const GRACE_MS = 30_000; // long enough to take a slip photo without being locked out
@@ -22,6 +22,7 @@ export async function setLock(on: boolean): Promise<boolean> {
 
 /** Covers the app until the owner is confirmed. Screens underneath stay open, so a half-filled form is kept. */
 export function LockGate({ children }: { children: ReactNode }) {
+  const { c } = useTheme();
   const [locked, setLocked] = useState<boolean | null>(null);
   const leftAt = useRef<number | null>(null);
 
@@ -53,9 +54,9 @@ export function LockGate({ children }: { children: ReactNode }) {
     <View style={{ flex: 1 }}>
       {locked !== null && children}
       {locked && (
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: color.page, justifyContent: 'center', padding: 24, gap: 16 }]}>
-          <Title>Pocket Ledger is locked</Title>
-          <Button label="Unlock" onPress={() => void unlock()} />
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: c.page, justifyContent: 'center', padding: 24, gap: 16 }]}>
+          <Top title="Pocket Ledger band hai" />
+          <Button icon="finger-print" label="Kholein" onPress={() => void unlock()} />
         </View>
       )}
     </View>

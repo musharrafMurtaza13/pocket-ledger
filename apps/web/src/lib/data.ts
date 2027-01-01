@@ -1,16 +1,21 @@
 import {
   makeEdit, makeEntry, makeVoid, PermanentError, receiptPath,
-  type Category, type EntryType, type LedgerEntry, type NewEntry, type Receipt,
+  type Category, type EntryType, type LedgerEntry, type NewEntry, type Receipt, type Wallet,
 } from '@pocket-ledger/core';
 import { supabase, remote } from './supabase';
 
 export type EntryRow = LedgerEntry & {
   counterparty_name: string | null;
   category_name: string | null;
+  wallet_name: string | null;
+  to_wallet_name: string | null;
   state: 'posted' | 'voided' | 'void_entry';
   receipt_count: number;
 };
 export type AccountRow = EntryRow & { running_balance_paisa: number };
+/** One side of an entry, as seen from one bank or cash account. */
+export type WalletRow = AccountRow & { wallet_delta_paisa: number };
+export type WalletBalance = Wallet & { balance_paisa: number; last_entry_on: string | null };
 export interface Balance {
   counterparty_id: string;
   name: string;
@@ -43,13 +48,17 @@ const PAGE = 1000; // Supabase returns at most 1000 rows per request by default.
 
 interface Response<T> {
   data: T[] | null;
-  error: { message: string } | null;
+  error: { message: string; code?: string } | null;
 }
+/** The new code is here but its SQL file has not been run yet. */
+const NOT_THERE = ['PGRST205', 'PGRST204', 'PGRST202', '42P01', '42703'];
+const readable = (e: { message: string; code?: string }) =>
+  new Error(e.code && NOT_THERE.includes(e.code) ? 'Database ka naya update abhi nahi chala. Supabase ke SQL Editor mein supabase/migrations ki nayi file chalayein.' : e.message);
 async function all<T>(page: (from: number, to: number) => PromiseLike<unknown>): Promise<T[]> {
   const rows: T[] = [];
   for (let from = 0; ; from += PAGE) {
     const { data, error } = (await page(from, from + PAGE - 1)) as Response<T>;
-    if (error) throw new Error(error.message);
+    if (error) throw readable(error);
     rows.push(...(data ?? []));
     if ((data?.length ?? 0) < PAGE) return rows;
   }
@@ -80,6 +89,17 @@ export const entriesBetween = (types: EntryType[], from: string, to: string) =>
       .order('occurred_on', { ascending: false }).order('recorded_at', { ascending: false }).order('id', { ascending: false }).range(a, b),
   );
 
+/** Banks and cash with what each holds now, in the order they were added. */
+export const wallets = () =>
+  all<WalletBalance>((a, b) => supabase.from('v_wallet_balances').select('*').order('created_at').order('kind').order('name').range(a, b));
+
+/** Whole history of one bank or cash account, oldest first. */
+export const walletLedger = (walletId: string) =>
+  all<WalletRow>((a, b) =>
+    supabase.from('v_wallet_ledger').select('*').eq('ledger_wallet_id', walletId)
+      .order('occurred_on').order('recorded_at').order('id').range(a, b),
+  );
+
 /** Whole history of one account, oldest first, with the running balance worked out by Postgres. */
 export const accountLedger = (counterpartyId: string) =>
   all<AccountRow>((a, b) =>
@@ -102,8 +122,10 @@ export const expensePeriods = (period: 'month' | 'year') =>
 // ------------------------------------------------------------------- writes
 const context = (userId: string) => ({ userId, newId: () => crypto.randomUUID(), now: () => new Date() });
 
-/** Builds the row once. Keep it and send the same one again if the first try fails. */
-export const prepareEntry = (userId: string, input: NewEntry) => makeEntry(input, context(userId));
+/** Builds the rows once. Keep them and send the same ones again if the first try fails. */
+export const prepareEntries = (userId: string, inputs: NewEntry[]) => inputs.map((input) => makeEntry(input, context(userId)));
+/** One payment. Split over two banks it is two rows, and both are saved or neither is. */
+export const saveEntries = (rows: LedgerEntry[]) => remote.insertEntries(rows);
 export const saveEntry = (row: LedgerEntry) => remote.insertEntry(row);
 export const prepareVoid = (userId: string, original: LedgerEntry, reason: string) => makeVoid(original, reason, context(userId));
 
@@ -133,7 +155,7 @@ export async function prepareEdit(userId: string, original: EntryRow, input: New
 }
 export async function saveEdit({ voided, next }: Edit): Promise<void> {
   try {
-    await remote.replaceEntry(voided, next);
+    await remote.insertEntries([voided, next]);
   } catch (e) {
     if (e instanceof PermanentError && e.constraint === 'ledger_entries_one_reversal') {
       throw new Error('Yeh entry pehle hi badal ya void ho chuki hai. Page refresh karein.');
@@ -152,6 +174,16 @@ export const addAccount = (userId: string, name: string, phone: string) =>
   remote.insertCounterparty({
     id: crypto.randomUUID(), user_id: userId, name: name.trim(), phone: phone.trim() || null, notes: null, is_archived: false,
   });
+
+export type WalletInput = Pick<Wallet, 'name' | 'kind' | 'opening_paisa' | 'opening_on'>;
+export const prepareWallets = (userId: string, inputs: WalletInput[]): Wallet[] =>
+  inputs.map((w) => ({ ...w, id: crypto.randomUUID(), user_id: userId, name: w.name.trim(), is_archived: false }));
+const oneName = (e: unknown): never => {
+  if (e instanceof PermanentError && e.constraint === 'wallets_name_idx') throw new Error('Is naam ka account pehle se hai. Doosra naam likhein.');
+  throw e;
+};
+export const addWallets = (rows: Wallet[]) => remote.insertWallets(rows).catch(oneName);
+export const updateWallet = (row: Wallet) => remote.updateWallet({ ...row, name: row.name.trim() }).catch(oneName);
 
 export async function uploadSlip(userId: string, entryId: string, file: File) {
   const image = await compress(file);

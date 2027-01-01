@@ -1,6 +1,6 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { beforeEach, expect, test } from 'vitest';
-import { backoffMs, createSyncWorker, makeEdit, type LocalStore } from '../src/index';
+import { backoffMs, createSyncWorker, makeEdit, makeEntry, ServerBehindError, type LocalStore, type Wallet } from '../src/index';
 import { freshServer, newPhone, pgRemote, signUp, type Net } from './helpers';
 
 let pg: PGlite;
@@ -148,21 +148,59 @@ test('an edit replaces the entry in one step, once, and reaches the phone', asyn
   const input = { entry_type: 'sent' as const, amount_paisa: 20_000_000, occurred_on: old.occurred_on, counterparty_id: acc.id, notes: '2 lac' };
 
   const bad = makeEdit(old, input, ctx);
-  await expect(web.replaceEntry(bad.voided, { ...bad.next, counterparty_id: crypto.randomUUID() })).rejects.toThrow();
+  await expect(web.insertEntries([bad.voided, { ...bad.next, counterparty_id: crypto.randomUUID() }])).rejects.toThrow();
   expect(await serverBalance()).toBe(25_000_000); // the void was not saved alone
 
   const edit = makeEdit(old, input, ctx);
-  await web.replaceEntry(edit.voided, edit.next);
-  await web.replaceEntry(edit.voided, edit.next);
+  await web.insertEntries([edit.voided, edit.next]);
+  await web.insertEntries([edit.voided, edit.next]);
   expect(await count('ledger_entries')).toBe(3);
   expect(await serverBalance()).toBe(20_000_000);
 
   const second = makeEdit(old, input, ctx); // another tab still showing the old entry
-  await expect(web.replaceEntry(second.voided, second.next)).rejects.toMatchObject({ constraint: 'ledger_entries_one_reversal' });
+  await expect(web.insertEntries([second.voided, second.next])).rejects.toMatchObject({ constraint: 'ledger_entries_one_reversal' });
   expect(await count('ledger_entries')).toBe(3);
 
   await a.sync();
   expect((await a.store.accountLedger(acc.id)).at(-1)!.running_balance_paisa).toBe(20_000_000);
+});
+
+test('banks: split payment, transfer, edit, and a void from a phone that knows no banks', async () => {
+  const a = await phone();
+  const acc = await a.store.addCounterparty({ name: 'Huzaifa' });
+  await a.sync();
+  const web = pgRemote(pg, user, net);
+  const ctx = { userId: user, newId: () => crypto.randomUUID(), now: () => new Date((clock += 1000)) };
+  const [meezan, habib, cash] = ['Meezan', 'Bank AL Habib', 'Cash'].map((name) => ({
+    id: crypto.randomUUID(), user_id: user, name, kind: name === 'Cash' ? ('cash' as const) : ('bank' as const),
+    opening_paisa: name === 'Cash' ? 0 : 30_000_000, opening_on: '2026-12-01', is_archived: false,
+  })) as [Wallet, Wallet, Wallet];
+  await web.insertWallets([meezan, habib, cash]);
+  await web.insertWallets([meezan, habib, cash]); // sent again after a lost reply
+  const held = async () =>
+    Object.fromEntries((await pg.query<{ name: string; b: number }>('select name, balance_paisa::int as b from v_wallet_balances')).rows.map((r) => [r.name, r.b]));
+
+  const base = { entry_type: 'sent' as const, occurred_on: '2026-12-10', counterparty_id: acc.id };
+  const split = [makeEntry({ ...base, amount_paisa: 5_000_000, wallet_id: meezan.id }, ctx), makeEntry({ ...base, amount_paisa: 20_000_000, wallet_id: habib.id }, ctx)];
+  await expect(web.insertEntries([split[0]!, { ...split[1]!, wallet_id: crypto.randomUUID() }])).rejects.toThrow();
+  expect(await held()).toEqual({ Meezan: 30_000_000, 'Bank AL Habib': 30_000_000, Cash: 0 }); // not half a payment
+  await web.insertEntries(split);
+  await web.insertEntries(split);
+  expect(await held()).toEqual({ Meezan: 25_000_000, 'Bank AL Habib': 10_000_000, Cash: 0 });
+
+  await web.insertEntry(makeEntry({ entry_type: 'transfer', occurred_on: '2026-12-11', amount_paisa: 1_000_000, wallet_id: habib.id, to_wallet_id: cash.id }, ctx));
+  expect(await held()).toEqual({ Meezan: 25_000_000, 'Bank AL Habib': 9_000_000, Cash: 1_000_000 });
+  expect(await serverBalance()).toBe(25_000_000);
+
+  const moved = makeEdit(split[0]!, { ...base, amount_paisa: 5_000_000, wallet_id: habib.id }, ctx);
+  await web.insertEntries([moved.voided, moved.next]);
+  expect(await held()).toEqual({ Meezan: 30_000_000, 'Bank AL Habib': 4_000_000, Cash: 1_000_000 });
+
+  await a.sync();
+  expect((await a.store.dashboard('2026-12-25')).cash).toBe(-25_000_000); // the transfer is not spending
+  await a.store.voidEntry(split[1]!.id, null);
+  await a.sync();
+  expect(await held()).toEqual({ Meezan: 30_000_000, 'Bank AL Habib': 24_000_000, Cash: 1_000_000 });
 });
 
 test('an entry saved while a sync is running still goes up', async () => {
@@ -190,4 +228,95 @@ test('a write made during a failing transaction is kept', async () => {
 
 test('waiting time grows and is capped', () => {
   expect([0, 1, 2, 20].map((n) => backoffMs(n, () => 0.5))).toEqual([5_000, 10_000, 20_000, 900_000]);
+});
+
+test('the phone does banks itself, offline: split, transfer, edit with slips', async () => {
+  const a = await phone();
+  const acc = await a.store.addCounterparty({ name: 'Huzaifa' });
+  await a.sync();
+  const web = pgRemote(pg, user, net);
+  const banks = ['Meezan', 'Habib', 'Cash'].map((name) => ({
+    id: crypto.randomUUID(), user_id: user, name, kind: 'bank' as const, opening_paisa: 30_000_000, opening_on: '2026-12-01', is_archived: false,
+  })) as [Wallet, Wallet, Wallet];
+  await web.insertWallets(banks);
+  await a.store.saveWallets(banks); // shown at once, before the next pull
+  const [meezan, habib, cash] = banks;
+  const local = async () => Object.fromEntries((await a.store.wallets()).map((w) => [w.name, w.balance_paisa / 100]));
+  const server = async () =>
+    Object.fromEntries((await pg.query<{ name: string; b: number }>('select name, balance_paisa::int / 100 as b from v_wallet_balances')).rows.map((r) => [r.name, r.b]));
+
+  net.online = false;
+  const base = { entry_type: 'sent' as const, occurred_on: '2026-12-10', counterparty_id: acc.id };
+  const slip = () => ({ id: crypto.randomUUID(), localUri: 'file:///s.jpg', sizeBytes: 8 });
+  const [first, second] = await a.store.addEntries([
+    { input: { ...base, amount_paisa: 5_000_000, wallet_id: meezan.id }, slip: slip() },
+    { input: { ...base, amount_paisa: 20_000_000, wallet_id: habib.id } },
+  ]);
+  await a.store.addEntry({ entry_type: 'transfer', occurred_on: '2026-12-11', amount_paisa: 1_000_000, wallet_id: habib.id, to_wallet_id: cash.id });
+  const fixed = await a.store.editEntry(first!.id, { ...base, amount_paisa: 6_000_000, wallet_id: meezan.id });
+  await expect(a.store.editEntry(first!.id, { ...base, amount_paisa: 1 })).rejects.toThrow('already voided');
+  const expected = { Meezan: 240_000, Habib: 90_000, Cash: 310_000 };
+  expect(await local()).toEqual(expected);
+  expect(await a.store.entry(fixed.id)).toMatchObject({ is_pending: 1, is_blocked: 0, wallet_name: 'Meezan', receipt_count: 1 });
+  expect((await a.store.walletLedger(habib.id)).map((r) => r.running_balance_paisa)).toEqual([10_000_000, 9_000_000]);
+  expect((await a.store.recentEntries(10)).map((r) => r.id)).not.toContain(first!.id);
+
+  net.online = true;
+  net.loseNextReply = true;
+  await a.sync();
+  await a.store.retryNow({ includeBlocked: false });
+  expect(await a.sync()).toMatchObject({ finished: true, blocked: 0, dropped: 0 });
+  expect(await a.store.outboxCounts()).toEqual({ pending: 0, blocked: 0 });
+  expect(await count('ledger_entries')).toBe(5);
+  expect(await count('receipts')).toBe(2);
+  expect(await server()).toEqual(expected);
+
+  const b = await phone();
+  await b.sync();
+  expect(await b.store.walletLedger(meezan.id)).toEqual(await a.store.walletLedger(meezan.id));
+  expect((await b.store.wallets()).map((w) => w.balance_paisa).sort()).toEqual((await a.store.wallets()).map((w) => w.balance_paisa).sort());
+
+  // The same entry is edited here and on the web: the web's edit stays, and the amount is not counted twice.
+  const edit = makeEdit(second!, { ...base, amount_paisa: 19_000_000, wallet_id: habib.id }, { userId: user, newId: () => crypto.randomUUID(), now: () => new Date() });
+  await web.insertEntries([edit.voided, edit.next]);
+  const mine = await a.store.editEntry(second!.id, { ...base, amount_paisa: 18_000_000, wallet_id: habib.id });
+  await a.store.updateNotes(mine.id, 'x');
+  expect(await a.sync()).toMatchObject({ dropped: 1, blocked: 0, finished: true });
+  expect(await server()).toEqual({ ...expected, Habib: 100_000 });
+  expect(await local()).toEqual({ ...expected, Habib: 100_000 });
+});
+
+test('a refused split waits as one item and can be given up', async () => {
+  const a = await phone();
+  const acc = await a.store.addCounterparty({ name: 'Huzaifa' });
+  await a.sync();
+  const bank = (name: string): Wallet => ({ id: crypto.randomUUID(), user_id: user, name, kind: 'bank', opening_paisa: 0, opening_on: '2026-12-01', is_archived: false });
+  const [known, unknown] = [bank('Meezan'), bank('Only here')];
+  await pgRemote(pg, user, net).insertWallets([known]);
+  await a.store.saveWallets([known, unknown]);
+  const base = { entry_type: 'sent' as const, occurred_on: '2026-12-10', counterparty_id: acc.id, amount_paisa: 100 };
+  const rows = await a.store.addEntries([{ input: { ...base, wallet_id: known.id } }, { input: { ...base, wallet_id: unknown.id } }]);
+  await a.store.voidEntry(rows[0]!.id, null);
+  expect(await a.sync()).toMatchObject({ blocked: 2 }); // the split, and the void that needs it
+  expect(await count('ledger_entries')).toBe(0);
+  expect((await a.store.entry(rows[1]!.id))!.is_blocked).toBe(1);
+  await a.store.discardOp((await a.store.blockedOps())[0]!);
+  expect(await a.store.outboxCounts()).toEqual({ pending: 0, blocked: 0 });
+  expect(await a.store.accountLedger(acc.id)).toEqual([]);
+});
+
+test('with the newest SQL file missing, nothing is lost or refused', async () => {
+  pg = await freshServer('20261229000005');
+  user = await signUp(pg, 'old@test.pk');
+  const old = pgRemote(pg, user, net);
+  const { store } = await newPhone(user);
+  const behind = (e: unknown) => { throw /column|relation/.test((e as Error).message) ? new ServerBehindError((e as Error).message) : e; };
+  const worker = createSyncWorker({
+    store, readFile: async () => new ArrayBuffer(8),
+    remote: { ...old, insertEntries: (r) => old.insertEntries(r).catch(behind), pull: (t, c, n) => old.pull(t, c, n).catch(behind) },
+  });
+  const acc = await store.addCounterparty({ name: 'Huzaifa' });
+  await send(store, acc.id, 100);
+  expect(await worker.sync()).toMatchObject({ serverBehind: true, finished: false, blocked: 0 });
+  expect(await store.outboxCounts()).toEqual({ pending: 1, blocked: 0 });
 });

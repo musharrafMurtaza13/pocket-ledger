@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { expect, test } from 'vitest';
-import { createRemote, makeEntry, PermanentError, TransientError } from '../src/index';
+import { createRemote, makeEntry, PermanentError, ServerBehindError, TransientError } from '../src/index';
 
 /** Real supabase-js client with the network replaced, to check what goes over the wire. */
 function client(reply: () => Response | Promise<Response>) {
@@ -32,7 +32,7 @@ test('entry insert ignores duplicates by idempotency key', async () => {
 
 test('an edit sends both rows in one request', async () => {
   const { remote, calls } = client(() => new Response(null, { status: 201 }));
-  await remote.replaceEntry(entry, { ...entry, id: 'second' });
+  await remote.insertEntries([entry, { ...entry, id: 'second' }]);
   expect(calls).toHaveLength(1);
   expect(JSON.parse(String(calls[0]!.body))).toHaveLength(2);
 });
@@ -68,4 +68,10 @@ test('paging filter', async () => {
   expect(calls[0]!.url.searchParams.get('or')).toBe(
     '(updated_at.gt."2026-12-01T00:00:00.123456+00:00",and(updated_at.eq."2026-12-01T00:00:00.123456+00:00",id.gt.abc))',
   );
+});
+
+test('a database without the newest SQL file means wait, not refuse', async () => {
+  const error = await client(() => json(400, { code: 'PGRST204', message: "Could not find the 'wallet_id' column" })).remote.insertEntries([entry]).catch((e) => e);
+  expect(error).toBeInstanceOf(ServerBehindError);
+  expect(error).toBeInstanceOf(TransientError);
 });

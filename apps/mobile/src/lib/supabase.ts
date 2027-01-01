@@ -1,6 +1,7 @@
 import { createRemote } from '@pocket-ledger/core';
 import { createClient } from '@supabase/supabase-js';
 import { AppState } from 'react-native';
+import { fetchWithLimit } from './net';
 import { secureStorage } from './secureStorage';
 
 const url = process.env.EXPO_PUBLIC_SUPABASE_URL;
@@ -10,8 +11,12 @@ if (key.startsWith('sb_secret_') || (key.startsWith('eyJ') && atob(key.split('.'
   throw new Error('This is a server key. Use the publishable key in the app.');
 }
 
+export const SESSION_KEY = 'session';
 export const supabase = createClient(url, key, {
-  auth: { storage: secureStorage, flowType: 'pkce', persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+  global: { fetch: fetchWithLimit },
+  auth: {
+    storageKey: SESSION_KEY, storage: secureStorage, flowType: 'pkce', persistSession: true, autoRefreshToken: true, detectSessionInUrl: false,
+  },
 });
 export const remote = createRemote(supabase);
 

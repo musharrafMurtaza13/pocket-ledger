@@ -2,8 +2,8 @@ import { buildStatement, closingLine, formatPaisa, HINTS, monthRange, toDay, typ
 import { useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Switch, Text, View } from 'react-native';
-import { color } from '@/components/theme';
-import { Boxes, Button, DayField, Hint, Page, Problem, s } from '@/components/ui';
+import { useTheme } from '@/components/theme';
+import { Boxes, Button, DayField, Hint, Page, Problem, Top } from '@/components/ui';
 import { useLedger, useLocal } from '@/lib/ledger';
 import { slipDataUri } from '@/lib/receipts';
 import { shareStatement } from '@/lib/statement';
@@ -13,6 +13,7 @@ const MAX_SLIPS = 10; // keeps the PDF small enough to send on mobile data
 export default function StatementScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { store, user } = useLedger();
+  const { s } = useTheme();
   const today = toDay(new Date());
   const [from, setFrom] = useState(monthRange(today).from);
   const [to, setTo] = useState(today);
@@ -21,7 +22,7 @@ export default function StatementScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const data = useLocal(id, async (db) => ({ name: (await db.accounts()).find((a) => a.id === id)?.name ?? '', rows: await db.accountLedger(id) }));
-  if (!data) return <Page>{null}</Page>;
+  if (!data) return <Page><Top back title="Statement" /></Page>;
 
   const statement = buildStatement({
     name: data.name, entries: data.rows, from, to, includeVoided: withVoided,
@@ -49,6 +50,7 @@ export default function StatementScreen() {
   }
   return (
     <Page>
+      <Top back title={`Statement, ${data.name}`} />
       <Hint>{HINTS.statement}</Hint>
       <View style={{ flexDirection: 'row', gap: 10 }}>
         <DayField label="From" value={from} onChange={setFrom} />
@@ -64,16 +66,17 @@ export default function StatementScreen() {
       ]} />
       <Text style={s.label}>{closingLine(statement, user.name)}</Text>
       {error && <Problem>{error}</Problem>}
-      <Button label={busy ? 'PDF ban rahi hai…' : 'Share on WhatsApp'} onPress={() => void share()} disabled={busy} />
+      <Button icon="logo-whatsapp" label={busy ? 'PDF ban rahi hai…' : 'Share on WhatsApp'} onPress={() => void share()} disabled={busy} />
     </Page>
   );
 }
 
 function Option({ label, value, onChange }: { label: string; value: boolean; onChange: (v: boolean) => void }) {
+  const { c, s } = useTheme();
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 }}>
       <Text style={s.label}>{label}</Text>
-      <Switch accessibilityLabel={label} value={value} onValueChange={onChange} trackColor={{ true: color.brand, false: color.rule }} />
+      <Switch accessibilityLabel={label} value={value} onValueChange={onChange} trackColor={{ true: c.brand, false: c.rule }} thumbColor="#FFFFFF" />
     </View>
   );
 }

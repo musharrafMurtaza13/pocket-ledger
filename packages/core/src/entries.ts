@@ -1,5 +1,5 @@
-export type EntryType = 'expense' | 'sent' | 'returned' | 'borrowed' | 'repaid' | 'cash_in';
-export type AccountEntryType = Exclude<EntryType, 'expense' | 'cash_in'>;
+export type EntryType = 'expense' | 'sent' | 'returned' | 'borrowed' | 'repaid' | 'cash_in' | 'transfer';
+export type AccountEntryType = Exclude<EntryType, 'expense' | 'cash_in' | 'transfer'>;
 
 /** The columns a client sends. Everything else on the row belongs to the server. */
 export interface LedgerEntry {
@@ -14,6 +14,22 @@ export interface LedgerEntry {
   recorded_at: string;
   notes: string | null;
   reverses_id: string | null;
+  /** Bank or cash the money left from or came into. */
+  wallet_id?: string | null;
+  /** Transfers only: the bank or cash the money went into. */
+  to_wallet_id?: string | null;
+}
+
+/** A bank account or cash in hand. */
+export interface Wallet {
+  id: string;
+  user_id: string;
+  name: string;
+  kind: 'bank' | 'cash';
+  /** What it held at the start of opening_on. Entries before that day are already in here. */
+  opening_paisa: number;
+  opening_on: string;
+  is_archived: boolean;
 }
 
 export interface Counterparty {
@@ -48,6 +64,8 @@ export interface NewEntry {
   occurred_on: string;
   counterparty_id?: string | null;
   category_id?: string | null;
+  wallet_id?: string | null;
+  to_wallet_id?: string | null;
   notes?: string | null;
 }
 
@@ -59,11 +77,18 @@ export interface MakeContext {
 
 export const cleanNotes = (notes: string | null | undefined): string | null => notes?.trim().slice(0, 1000) || null;
 
+const MONEY_IN: EntryType[] = ['cash_in', 'returned', 'borrowed'];
+/** True when this kind of entry brings money to me. */
+export const isMoneyIn = (type: EntryType): boolean => MONEY_IN.includes(type);
+
 export function makeEntry(input: NewEntry, ctx: MakeContext): LedgerEntry {
-  const needsAccount = input.entry_type !== 'expense' && input.entry_type !== 'cash_in';
+  const isTransfer = input.entry_type === 'transfer';
+  const needsAccount = !isTransfer && input.entry_type !== 'expense' && input.entry_type !== 'cash_in';
   if (!Number.isSafeInteger(input.amount_paisa) || input.amount_paisa <= 0) throw new Error('Amount must be more than zero');
   if (needsAccount !== Boolean(input.counterparty_id)) throw new Error('Choose an account for this entry');
   if ((input.entry_type === 'expense') !== Boolean(input.category_id)) throw new Error('Choose a category for this expense');
+  if (isTransfer !== Boolean(input.to_wallet_id) || (isTransfer && !input.wallet_id)) throw new Error('Choose both accounts for this transfer');
+  if (isTransfer && input.wallet_id === input.to_wallet_id) throw new Error('Choose two different accounts');
   return {
     id: ctx.newId(),
     user_id: ctx.userId,
@@ -76,6 +101,8 @@ export function makeEntry(input: NewEntry, ctx: MakeContext): LedgerEntry {
     recorded_at: ctx.now().toISOString(),
     notes: cleanNotes(input.notes),
     reverses_id: null,
+    wallet_id: input.wallet_id ?? null,
+    to_wallet_id: input.to_wallet_id ?? null,
   };
 }
 
@@ -98,12 +125,14 @@ export function makeVoid(original: LedgerEntry, reason: string | null, ctx: Make
     recorded_at: ctx.now().toISOString(),
     notes: cleanNotes(reason),
     reverses_id: original.id,
+    wallet_id: original.wallet_id ?? null,
+    to_wallet_id: original.to_wallet_id ?? null,
   };
 }
 
 /**
  * An edit: a void for the old entry and a corrected new one. Save both together
- * with Remote.replaceEntry. If the date is unchanged the new entry keeps its
+ * with Remote.insertEntries. If the date is unchanged the new entry keeps its
  * place within the day; created_at on the server still shows when it was made.
  */
 export function makeEdit(original: LedgerEntry, input: NewEntry, ctx: MakeContext): { voided: LedgerEntry; next: LedgerEntry } {
